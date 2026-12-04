@@ -24,7 +24,8 @@ inputs:
     description: >
       Output format.
       scan supports:  pretty | json | sarif | github
-      validate supports: pretty | json | github-actions
+      validate supports: pretty | json | github  (github-actions, the pre-0.15
+      spelling, is translated for evnx 0.15 and later)
       diff supports:  pretty | json | patch
 
       Leave empty to let each command use its own default — one value cannot
@@ -83,8 +84,9 @@ inputs:
     description: >
       Target format for the convert command.
       Supported: json | yaml | shell | docker-compose | kubernetes |
-      terraform | github-actions | aws-secrets | gcp-secrets |
+      terraform | github | aws-secrets | gcp-secrets | dotenv |
       azure-keyvault | heroku | vercel | railway | doppler
+      (github-actions, the pre-0.15 spelling, is translated for evnx 0.15+)
     required: false
     default: "json"
 
@@ -286,6 +288,16 @@ runs:
           # commands that accept three different sets of values.
           fmt() { [ -n "$FORMAT" ] && FLAGS="$FLAGS --format $FORMAT"; }
 
+          # ⚠️ evnx 0.15 renamed `github-actions` to `github` (validate --format,
+          # convert --to) and `--path` to `-C/--dir` (doctor); the old spellings
+          # exit 2. Ask the installed CLI which one it knows, so a pinned older
+          # `version:` keeps working too.
+          new_cli() { evnx doctor --help 2>/dev/null | grep -q -- '--dir'; }
+          if new_cli; then
+            [ "$FORMAT" = "github-actions" ] && FORMAT="github"
+            [ "$CONVERT_TO" = "github-actions" ] && CONVERT_TO="github"
+          fi
+
           case "$CMD" in
             scan)
               fmt
@@ -313,7 +325,9 @@ runs:
               FLAGS="$FLAGS --format json"
               ;;
             doctor)
-              [ "$PATH_ARG" != "." ] && FLAGS="$FLAGS --path $PATH_ARG"
+              if [ "$PATH_ARG" != "." ]; then
+                if new_cli; then FLAGS="$FLAGS --dir $PATH_ARG"; else FLAGS="$FLAGS --path $PATH_ARG"; fi
+              fi
               ;;
             convert)
               FLAGS="$FLAGS --to $CONVERT_TO"

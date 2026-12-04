@@ -44,7 +44,7 @@ It needs evnx ≥ 0.13.0, which `latest` is — see *Versioning* if you pin `ver
 |---|---|---|
 | `command` | evnx command: `scan` \| `validate` \| `diff` \| `doctor` \| `convert` \| `sync` | `scan` |
 | `path` | Directory or file to operate on | `.` |
-| `format` | Output format. `scan`: `pretty` \| `json` \| `sarif` \| `github`; `validate`: `pretty` \| `json` \| `github-actions`; `diff`: `pretty` \| `json` \| `patch` | `""` (each command's own default) |
+| `format` | Output format. `scan`: `pretty` \| `json` \| `sarif` \| `github`; `validate`: `pretty` \| `json` \| `github` (`github-actions` before evnx 0.15; the action translates it); `diff`: `pretty` \| `json` \| `patch` | `""` (each command's own default) |
 | `strict` | Exit 1 on warnings, not just errors | `false` |
 | `exit_zero` | Report findings but always exit 0 | `false` |
 | `severity` | `scan` only. Lowest severity to report, count and exit on: `critical` \| `high` \| `medium` \| `low`. `high` is the usual CI gate. Needs evnx ≥ 0.13.0 (older CLIs filtered on confidence — the action warns) | `""` (the CLI's default, `low`) |
@@ -137,6 +137,31 @@ A mismatch aborts the step.
 output, written to disk in the second step. Step outputs are limited to 1 MB per
 job, which a scan stays well under unless it reports thousands of findings.
 
+### Scan — adopt on a repository that already has findings
+
+`evnx scan` reads a baseline and evnx's rule packs from `.evnx/`. Commit them,
+and CI uses exactly what you accepted locally, with no download:
+
+```bash
+evnx scan --update-baseline --reason fix-later   # once, locally: accept today's findings
+git add .evnx/baseline.json .evnx/rules/ .evnx/rules.lock 2>/dev/null
+git commit -m "evnx: scan baseline"
+```
+
+```yaml
+- name: Scan for new secrets only
+  uses: urwithajit9/evnx-action@v1
+  with:
+    command: scan
+    severity: high
+```
+
+The baseline holds fingerprints only, never a value, so it is safe to commit. A
+finding already in it is reported as known and does not fail the step; a new
+one does. Rule packs (`evnx scan rules add …`) are checked against the sha256 in
+`.evnx/rules.lock`, so CI never fetches rules on its own. The scan skips evnx's
+own files in `.evnx/` (evnx 0.16.0 and later).
+
 ### Validate — strict mode (block on warnings)
 
 ```yaml
@@ -145,7 +170,7 @@ job, which a scan stays well under unless it reports thousands of findings.
   with:
     command: validate
     strict: "true"
-    format: github-actions     # inline annotations on the PR
+    format: github             # inline annotations on the PR (github-actions before evnx 0.15)
 ```
 
 ### Diff — catch .env/.env.example drift
