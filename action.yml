@@ -11,7 +11,13 @@ inputs:
   command:
     description: >
       evnx command to run.
-      One of: scan | validate | diff | doctor | convert | sync
+      One of: scan | validate | diff | doctor | convert | sync | spec
+
+      sync only checks (`evnx sync --check --direction forward`): it fails when
+      .env has names the template lacks, and writes nothing. To write, run
+      `evnx sync` in a step of your own.
+      spec runs `evnx spec check`, which compares the template with the
+      [vars] contract in .evnx.toml and needs no .env (evnx >= 0.12.0).
     required: false
     default: "scan"
 
@@ -26,17 +32,21 @@ inputs:
       scan supports:  pretty | json | sarif | github
       validate supports: pretty | json | github  (github-actions, the pre-0.15
       spelling, is translated for evnx 0.15 and later)
-      diff supports:  pretty | json | patch
+      Ignored by the other commands. diff prints the names that differ, never
+      a value.
 
-      Leave empty to let each command use its own default — one value cannot
-      suit three commands that accept three different sets.
+      Leave empty to let each command use its own default.
     required: false
     default: ""
 
   strict:
     description: >
       Exit 1 on warnings (not just errors).
-      Applies to: validate, scan.
+      Applies to: validate, which then also reports names in .env that the
+      template does not have. (scan has no warnings: any finding fails it.)
+
+      Needs evnx >= 0.12.0; on an older `version:` the extra
+      names are reported but do not fail the step, and the action warns.
     required: false
     default: "false"
 
@@ -71,12 +81,12 @@ inputs:
     default: ""
 
   env_file:
-    description: "Path to the .env file (for validate / diff / scan)."
+    description: "Path to the .env file (for validate / diff / sync)."
     required: false
     default: ".env"
 
   example_file:
-    description: "Path to the .env.example file (for diff / sync)."
+    description: "Path to the .env.example file (for validate / diff / sync / spec)."
     required: false
     default: ".env.example"
 
@@ -97,7 +107,7 @@ inputs:
 
   version:
     description: >
-      evnx CLI version to install, e.g. "v0.9.0" or "0.9.0".
+      evnx CLI version to install, e.g. "v0.16.1" or "0.16.1".
       Defaults to the latest release.
 
       This is how you pin the CLI. The action's own version is the `uses:` ref
@@ -282,6 +292,21 @@ runs:
           fi
         fi
 
+        # Does the installed CLI have this flag? `version:` can pin any release.
+        knows() { evnx "$1" --help 2>/dev/null | grep -q -- "$2"; }
+
+        case "$CMD" in
+          scan|validate|diff|doctor|convert|sync|spec) ;;
+          *) echo "::error::unknown command '$CMD' — expected one of: scan, validate, diff, doctor, convert, sync, spec"; exit 1 ;;
+        esac
+        if [ "$CMD" = "spec" ] && ! evnx spec check --help >/dev/null 2>&1; then
+          echo "::error::command: spec needs evnx >= 0.12.0 (installed: $(evnx --version))"
+          exit 1
+        fi
+        if [ "$CMD" = "validate" ] && [ "$STRICT" = "true" ] && ! knows validate --fail-on; then
+          echo "::warning::strict: this evnx ($(evnx --version)) cannot fail on warnings; use version: v0.12.0 or later"
+        fi
+
         build_flags() {
           FLAGS=""
           # ⚠️ Only when the caller set it. A single default cannot suit three
@@ -313,15 +338,21 @@ runs:
               [ "$ENV_FILE" != ".env" ] && FLAGS="$FLAGS --env $ENV_FILE"
               [ "$EXAMPLE_FILE" != ".env.example" ] && FLAGS="$FLAGS --example $EXAMPLE_FILE"
               fmt
-              [ "$STRICT" = "true" ] && FLAGS="$FLAGS --strict"
+              # ⛔ `--strict` alone reports undeclared names and still exits 0:
+              # `strict: true` had never failed a run on a warning. The exit
+              # code is `--fail-on warning` (evnx 0.12).
+              if [ "$STRICT" = "true" ]; then
+                FLAGS="$FLAGS --strict"
+                knows validate --fail-on && FLAGS="$FLAGS --fail-on warning"
+              fi
               [ "$EXIT_ZERO" = "true" ] && FLAGS="$FLAGS --exit-zero"
               ;;
             diff)
               # ⓘ These inputs were declared and then never used by this branch.
               [ "$ENV_FILE" != ".env" ] && FLAGS="$FLAGS --env $ENV_FILE"
               [ "$EXAMPLE_FILE" != ".env.example" ] && FLAGS="$FLAGS --example $EXAMPLE_FILE"
-              # ⚠️ Forced to json: the exit code is unusable (see below), so the
-              # result has to be read rather than trusted.
+              # ⚠️ Forced to json: before evnx 0.12 the exit code is unusable
+              # (see below), so the result is read rather than trusted.
               FLAGS="$FLAGS --format json"
               ;;
             doctor)
@@ -334,7 +365,16 @@ runs:
               [ -n "$CONVERT_OUTPUT" ] && FLAGS="$FLAGS --output $CONVERT_OUTPUT"
               ;;
             sync)
+              # ⛔ A gate, never a write. Without `--check` this edited the
+              # template on the runner and exited 0, so drift passed and the
+              # edit was thrown away with the machine.
+              FLAGS="$FLAGS --check --direction forward"
               [ "$ENV_FILE" != ".env" ] && FLAGS="$FLAGS --env $ENV_FILE"
+              [ "$EXAMPLE_FILE" != ".env.example" ] && FLAGS="$FLAGS --example $EXAMPLE_FILE"
+              ;;
+            spec)
+              FLAGS=" check"
+              [ "$EXAMPLE_FILE" != ".env.example" ] && FLAGS="$FLAGS --example $EXAMPLE_FILE"
               ;;
           esac
           echo "$FLAGS"
@@ -356,9 +396,9 @@ runs:
         set -e
         STDERR=$(cat "$ERRFILE"); rm -f "$ERRFILE"
 
-        # ⛔ SECURITY — `evnx diff --format json` emits RAW SECRET VALUES in
-        # `env_value`, with or without --show-values. This action forces json
-        # for diff (the exit code is unusable otherwise), so echoing or
+        # ⛔ SECURITY — before evnx 0.12, `evnx diff --format json` emits RAW
+        # SECRET VALUES in `env_value` (seen in 0.9.0), and `version:` can pin
+        # such a release. This action forces json for diff, so echoing or
         # exporting that output would print production secrets into the workflow
         # log and into `steps.<id>.outputs.result`.
         #
@@ -368,8 +408,8 @@ runs:
         #
         # Key NAMES are not secret — the server stores them in the clear by
         # design — so the summary below reports names and counts, never values.
-        # ⛔ `evnx diff` exits 1 whenever ANY value differs — and a .env.example
-        # holds empty placeholders, so a perfectly healthy project always does.
+        # ⛔ Before evnx 0.12, `evnx diff` exits 1 whenever ANY value differs, and
+        # a .env.example holds placeholders, so a healthy project always does.
         # Drift is `missing` and `extra`; `different` is what a template looks like.
         if [ "$CMD" = "diff" ]; then
           # ⚠️ One line on purpose: multi-line python inside a YAML block

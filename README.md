@@ -42,18 +42,18 @@ It needs evnx ≥ 0.13.0, which `latest` is — see *Versioning* if you pin `ver
 
 | Input | Description | Default |
 |---|---|---|
-| `command` | evnx command: `scan` \| `validate` \| `diff` \| `doctor` \| `convert` \| `sync` | `scan` |
+| `command` | evnx command: `scan` \| `validate` \| `diff` \| `doctor` \| `convert` \| `sync` \| `spec` | `scan` |
 | `path` | Directory or file to operate on | `.` |
-| `format` | Output format. `scan`: `pretty` \| `json` \| `sarif` \| `github`; `validate`: `pretty` \| `json` \| `github` (`github-actions` before evnx 0.15; the action translates it); `diff`: `pretty` \| `json` \| `patch` | `""` (each command's own default) |
-| `strict` | Exit 1 on warnings, not just errors | `false` |
+| `format` | Output format. `scan`: `pretty` \| `json` \| `sarif` \| `github`; `validate`: `pretty` \| `json` \| `github` (`github-actions` before evnx 0.15; the action translates it); other commands ignore it | `""` (each command's own default) |
+| `strict` | `validate`: exit 1 on warnings, not just errors, and report names the template lacks. Needs evnx ≥ 0.12.0 | `false` |
 | `exit_zero` | Report findings but always exit 0 | `false` |
 | `severity` | `scan` only. Lowest severity to report, count and exit on: `critical` \| `high` \| `medium` \| `low`. `high` is the usual CI gate. Needs evnx ≥ 0.13.0 (older CLIs filtered on confidence — the action warns) | `""` (the CLI's default, `low`) |
 | `confidence` | `scan` only. Lowest confidence to report, count and exit on: `high` \| `medium` \| `low`. A finding must pass both `severity` and `confidence`. Needs evnx ≥ 0.13.0 — fails with a clear message on an older `version:` | `""` (the CLI's default, `low`) |
-| `env_file` | Path to the `.env` file | `.env` |
-| `example_file` | Path to the `.env.example` file | `.env.example` |
+| `env_file` | Path to the `.env` file (`validate`, `diff`, `sync`) | `.env` |
+| `example_file` | Path to the `.env.example` file (`validate`, `diff`, `sync`, `spec`) | `.env.example` |
 | `convert_to` | Target format for the `convert` command | `json` |
 | `convert_output` | Output file path for `convert` | `""` |
-| `version` | evnx **CLI** version, e.g. `v0.13.0` or `0.13.0`. See *Versioning* below | `latest` |
+| `version` | evnx **CLI** version, e.g. `v0.16.1` or `0.16.1`. See *Versioning* below | `latest` |
 
 
 ## Versioning — two numbers, and they are not the same
@@ -61,7 +61,7 @@ It needs evnx ≥ 0.13.0, which `latest` is — see *Versioning* if you pin `ver
 | | |
 |---|---|
 | `uses: urwithajit9/evnx-action@v1` | the **action's** version |
-| `with: version: v0.13.0` | the **evnx CLI** version it installs |
+| `with: version: v0.16.1` | the **evnx CLI** version it installs |
 
 ⚠️ **Pinning one does not pin the other.** `@v1` tracks the latest v1.x of this
 action, which installs the latest CLI unless you say otherwise. To pin the tool
@@ -71,7 +71,7 @@ your CI actually runs, set `version:`.
 - uses: urwithajit9/evnx-action@v1     # action: latest v1.x  ← recommended
   with:
     command: scan
-    version: v0.13.0                   # CLI: pinned
+    version: v0.16.1                   # CLI: pinned
 ```
 
 Other refs for the action itself:
@@ -180,8 +180,36 @@ own files in `.evnx/` (evnx 0.16.0 and later).
   uses: urwithajit9/evnx-action@v1
   with:
     command: diff
-    format: github
 ```
+
+It fails when a name is missing from or extra in `.env`, and lists the names, never
+a value. `.env` has to exist on the runner: write it in an earlier step.
+
+### Sync — has the template kept up with `.env`?
+
+```yaml
+- name: Check that .env.example is complete
+  uses: urwithajit9/evnx-action@v1
+  with:
+    command: sync
+```
+
+⚠️ **Since v1.3.0 `sync` only checks.** It runs `evnx sync --check --direction forward`:
+exit 1 when `.env` has names the template lacks, and nothing is written. Before, it edited
+the template on the runner and always passed. If your workflow commits that edit, replace
+the step with `run: evnx sync --direction forward --yes` after a step that installs evnx.
+
+### Spec — check the contract, with no `.env`
+
+```yaml
+- name: Check .env.example against .evnx.toml
+  uses: urwithajit9/evnx-action@v1
+  with:
+    command: spec
+```
+
+Runs `evnx spec check`: the names in the template against `[vars]` in `.evnx.toml`. A CI
+checkout has no `.env`, so this is the drift check that works there. Needs evnx ≥ 0.12.0.
 
 ### Doctor — full health check
 

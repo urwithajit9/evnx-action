@@ -175,6 +175,64 @@ jobs:
           print(f"ok: {errors} errors, types {sorted(types)}")
           '
 
+  # ⛔ `strict: true` passed `--strict` alone, which reports warnings and exits 0,
+  # and `sync` edited the template on the runner and exited 0. Neither could fail.
+  gates:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: validate passes with a warning,        command: validate, strict: "false", extra: "EXTRA=1", expect: 0 }
+          - { name: strict validate fails on a warning,    command: validate, strict: "true",  extra: "EXTRA=1", expect: 1 }
+          - { name: strict validate passes when clean,     command: validate, strict: "true",  extra: "",        expect: 0 }
+          - { name: sync fails on drift,                   command: sync,     strict: "false", extra: "EXTRA=1", expect: 1 }
+          - { name: sync passes in step,                   command: sync,     strict: "false", extra: "",        expect: 0 }
+          - { name: spec passes without a .env,            command: spec,     strict: "false", extra: "no-env",  expect: 0 }
+          - { name: spec fails when the template lacks a name, command: spec, strict: "false", extra: "contract", expect: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the project
+        shell: bash
+        env:
+          EXTRA: ${{ matrix.extra }}
+        run: |
+          # At the root of its own repository: evnx reads .evnx.toml from there.
+          mkdir p && cd p && git init -q
+          printf '.env\n' > .gitignore
+          printf 'APP_NAME=\n' > .env.example
+          printf 'APP_NAME=evnx-action-test\n' > .env
+          printf '[vars.APP_NAME]\nrequired = true\n' > .evnx.toml
+          case "$EXTRA" in
+            "") ;;
+            no-env) rm .env ;;
+            contract) rm .env; printf '\n[vars.PORT]\nrequired = true\n' >> .evnx.toml ;;
+            *) printf '%s\n' "$EXTRA" >> .env ;;
+          esac
+          git add -A && git -c user.name=t -c user.email=t@example.com commit -qm project
+          # The action runs in the workspace root, so this project becomes it.
+          mv "$GITHUB_WORKSPACE/p" "$RUNNER_TEMP/p"
+          cp -r "$GITHUB_WORKSPACE" "$RUNNER_TEMP/action"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          cp -r "$RUNNER_TEMP/p/." "$GITHUB_WORKSPACE/"
+          mkdir "$GITHUB_WORKSPACE/.action"
+          cp "$RUNNER_TEMP/action/action.yml" "$GITHUB_WORKSPACE/.action/"
+          echo .action > "$GITHUB_WORKSPACE/.git/info/exclude"
+      - name: Run the action
+        id: evnx
+        continue-on-error: true
+        uses: ./.action
+        with:
+          command: ${{ matrix.command }}
+          strict: ${{ matrix.strict }}
+      - name: Assert the exit code, and that nothing was written
+        shell: bash
+        run: |
+          got='${{ steps.evnx.outputs.exit_code }}'
+          [ "$got" = '${{ matrix.expect }}' ] || { echo "::error::exited '$got', expected ${{ matrix.expect }}"; exit 1; }
+          git diff --exit-code
+
   # ⛔ D5 — a pinned version was ignored entirely when evnx was already on PATH,
   # because the whole install was behind `if ! command -v evnx`. A pin that
   # silently does not pin is worse than one that errors.
